@@ -1,0 +1,141 @@
+{
+  "global": {
+    "default_lookback_days": 14,
+    "max_per_track": 5,
+    "resurface_star_delta": 500,
+    "resurface_star_ratio": 2.0,
+    "exclude_keywords": [
+      "awesome-list-spam",
+      "crack",
+      "keygen",
+      "cheat",
+      "hack-tool",
+      "airdrop",
+      "crypto-bot",
+      "solana-sniper"
+    ]
+  },
+  "tracks": [
+    {
+      "id": "agent-skills",
+      "name": "Agent Skills 与插件生态",
+      "description": "SKILL.md、Antigravity / Claude Code / Codex 插件与可复用工作流",
+      "max_items": 5,
+      "must_match_any": [
+        "skill",
+        "antigravity",
+        "agy",
+        "claude-code",
+        "claude",
+        "codex",
+        "plugin",
+        "cursor"
+      ],
+      "queries": [
+        {
+          "q": "\"SKILL.md\" OR \"agent-skills\" OR \"claude-skills\"",
+          "created_within_days": 30,
+          "min_stars": 15
+        },
+        {
+          "q": "antigravity plugin OR antigravity skill OR antigravity mcp",
+          "created_within_days": 60,
+          "min_stars": 5
+        },
+        {
+          "q": "topic:agent-skills",
+          "pushed_within_days": 14,
+          "created_within_days": 90,
+          "min_stars": 20
+        }
+      ]
+    },
+    {
+      "id": "mcp-and-agent-tools",
+      "name": "MCP Server 与 AI 效率工具",
+      "description": "记忆引擎、浏览器自动化、文档解析与实用 CLI Agent 工具",
+      "max_items": 5,
+      "must_match_any": [
+        "mcp",
+        "memory",
+        "obsidian",
+        "browser",
+        "context",
+        "rag",
+        "agent",
+        "cli"
+      ],
+      "queries": [
+        {
+          "q": "topic:mcp-server",
+          "created_within_days": 30,
+          "min_stars": 20
+        },
+        {
+          "q": "\"agent memory\" OR \"obsidian mcp\" OR \"browser automation\"",
+          "created_within_days": 30,
+          "min_stars": 20
+        }
+      ]
+    },
+    {
+      "id": "office-and-analytics",
+      "name": "Office / 商业分析 / 财报自动化",
+      "description": "Excel、PPT、PDF 解析、财务分析与数据自动化开源工具",
+      "max_items": 4,
+      "must_match_any": [
+        "excel",
+        "xlsx",
+        "pptx",
+        "powerpoint",
+        "spreadsheet",
+        "office",
+        "docx",
+        "financial",
+        "finance",
+        "财报",
+        "财务",
+        "accounting",
+        "sec",
+        "analytics",
+        "duckdb"
+      ],
+      "queries": [
+        {
+          "q": "xlsx OR pptx OR powerpoint",
+          "created_within_days": 90,
+          "min_stars": 15
+        },
+        {
+          "q": "\"financial report\" OR \"financial analysis\" OR \"财报\"",
+          "created_within_days": 90,
+          "min_stars": 15
+        }
+      ]
+    },
+    {
+      "id": "weekly-rising",
+      "name": "本周飙升 AI / 效率新项目",
+      "description": "近期新建、增速突出的实用开源项目",
+      "max_items": 5,
+      "must_match_any": [
+        "agent",
+        "llm",
+        "ai",
+        "cli",
+        "tool",
+        "workflow",
+        "automation",
+        "coding",
+        "productivity"
+      ],
+      "queries": [
+        {
+          "q": "agent OR llm OR cli -topic:awesome",
+          "created_within_days": 14,
+          "min_stars": 150
+        }
+      ]
+    }
+  ]
+}

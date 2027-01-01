@@ -1,0 +1,76 @@
+name: Weekly GitHub Skill & Tool Radar
+
+on:
+  schedule:
+    # 每周一上午 09:00（北京时间 Asia/Shanghai = 01:00 UTC）
+    - cron: '0 1 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '仅生成预览，不写回 seen_repos 也不推送通知'
+        required: false
+        default: false
+        type: boolean
+      lookback_days:
+        description: '可选：覆盖检索回看天数（留空按 config/tracks.json 默认）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+  models: read
+
+jobs:
+  radar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run GitHub Radar
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 推送渠道（按需在仓库 Settings -> Secrets -> Actions 填写任意一个或多个）
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          FEISHU_SECRET: ${{ secrets.FEISHU_SECRET }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+          SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          # 可选 AI 摘要配置（不填 LLM_API_KEY 时默认自动尝试免费 GitHub Models，失败则优雅降级为纯脚本）
+          ENABLE_AI_SUMMARY: ${{ vars.ENABLE_AI_SUMMARY || '1' }}
+          USE_GITHUB_MODELS: ${{ vars.USE_GITHUB_MODELS || '1' }}
+          GITHUB_MODELS_MODEL: ${{ vars.GITHUB_MODELS_MODEL || 'openai/gpt-4o-mini' }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          # 如需同时在仓库自动开 Issue，在 Repository Variables 里设 CREATE_ISSUE=1
+          CREATE_ISSUE: ${{ vars.CREATE_ISSUE || '0' }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          if [ -n "${{ inputs.lookback_days }}" ]; then
+            ARGS="$ARGS --lookback-days ${{ inputs.lookback_days }}"
+          fi
+          python3 -B -X utf8 scripts/radar.py $ARGS
+
+      - name: Commit weekly digest & dedup state
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add digests/ state/seen_repos.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "chore(radar): archive weekly digest ($(date -u +%Y-%m-%d))"
+            git push
+          fi
