@@ -315,36 +315,83 @@ def _parse_json_object(raw_text: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _discover_gemini_models(api_key: str) -> list[str]:
+    """Query Gemini /v1beta/models dynamically so newly created keys never break on retired model IDs."""
+    status, data = http_json(
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+        headers={"x-goog-api-key": api_key},
+        timeout=20,
+    )
+    if status != 200 or not isinstance(data, dict):
+        return []
+
+    skip_tokens = (
+        "tts", "image", "audio", "live", "robotics", "computer-use",
+        "embedding", "aqa", "deep-research", "veo", "imagen", "nano", "gemma", "learnlm",
+    )
+    scored: list[tuple[tuple[int, int, int, int, int], str]] = []
+    for m in data.get("models") or []:
+        if not isinstance(m, dict):
+            continue
+        methods = m.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        raw_name = str(m.get("name") or "")
+        short = raw_name[len("models/") :] if raw_name.startswith("models/") else raw_name
+        low = short.lower()
+        if not low.startswith("gemini-"):
+            continue
+        if any(tok in low for tok in skip_tokens):
+            continue
+
+        # Parse semantic version e.g. gemini-3.5-flash -> (3, 5); alias *-latest gets high rank
+        if low in ("gemini-flash-latest", "gemini-flash-lite-latest"):
+            ver_maj, ver_min = (90, 1 if low == "gemini-flash-latest" else 0)
+        else:
+            vm = re.match(r"^gemini-(\d+)(?:\.(\d+))?", low)
+            if not vm:
+                continue
+            ver_maj = int(vm.group(1))
+            ver_min = int(vm.group(2) or 0)
+            # Skip legacy 1.x / 2.0 / 2.5 when newer models exist
+            if ver_maj < 2:
+                continue
+
+        tier_rank = 3 if ("flash" in low and "lite" not in low) else (2 if "flash-lite" in low else (1 if "pro" in low else 0))
+        stable_rank = 0 if any(tag in low for tag in ("exp", "preview", "001", "002")) else 1
+        # Prioritize newest generation first, then flash tier, then stable
+        scored.append(((ver_maj, ver_min, tier_rank, stable_rank, -len(short)), short))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    out: list[str] = []
+    for _, name in scored:
+        if name not in out:
+            out.append(name)
+    return out[:6]
+
+
 def _call_gemini_json(api_key: str, model: str, sys_prompt: str, user_payload: str) -> tuple[bool, dict[str, Any], str]:
     clean_model = model.strip()
     if clean_model.startswith("models/"):
         clean_model = clean_model[len("models/") :]
     endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(clean_model)}:generateContent"
 
-    def _request(include_thinking_cfg: bool) -> tuple[int, Any]:
-        gen_cfg: dict[str, Any] = {
+    payload = {
+        "systemInstruction": {"parts": [{"text": sys_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": user_payload}]}],
+        "generationConfig": {
             "temperature": 0.2,
             "maxOutputTokens": 4096,
             "responseMimeType": "application/json",
-        }
-        if include_thinking_cfg and "2.5" in clean_model:
-            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-        payload = {
-            "systemInstruction": {"parts": [{"text": sys_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": user_payload}]}],
-            "generationConfig": gen_cfg,
-        }
-        return http_json(
-            endpoint,
-            method="POST",
-            headers={"x-goog-api-key": api_key},
-            payload=payload,
-            timeout=90,
-        )
-
-    status, data = _request(include_thinking_cfg=True)
-    if status == 400 and "2.5" in clean_model:
-        status, data = _request(include_thinking_cfg=False)
+        },
+    }
+    status, data = http_json(
+        endpoint,
+        method="POST",
+        headers={"x-goog-api-key": api_key},
+        payload=payload,
+        timeout=90,
+    )
     if status != 200 or not isinstance(data, dict):
         err_msg = ""
         if isinstance(data, dict) and isinstance(data.get("error"), dict):
@@ -468,12 +515,20 @@ def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: 
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if gemini_key:
         print(f"[ai] GEMINI_API_KEY detected (len={len(gemini_key)})")
-        primary_g = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
-        gemini_models = [primary_g]
-        for fb in ("gemini-2.5-flash-lite", "gemini-2.0-flash"):
+        configured_g = os.environ.get("GEMINI_MODEL", "").strip()
+        gemini_models: list[str] = []
+        if configured_g and configured_g.lower() != "auto":
+            gemini_models.append(configured_g)
+        discovered = _discover_gemini_models(gemini_key)
+        if discovered:
+            print(f"[ai] Discovered Gemini models: {discovered}")
+            for dm in discovered:
+                if dm not in gemini_models:
+                    gemini_models.append(dm)
+        for fb in ("gemini-flash-latest", "gemini-flash-lite-latest"):
             if fb not in gemini_models:
                 gemini_models.append(fb)
-        for gm in gemini_models:
+        for gm in gemini_models[:5]:
             attempts.append(
                 (
                     f"Gemini API ({gm})",

@@ -45,7 +45,7 @@ jobs:
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
           # AI 解读配置（优先级：GEMINI_API_KEY -> LLM_API_KEY -> 免费 GitHub Models -> 纯脚本兜底）
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'auto' }}
           ENABLE_AI_SUMMARY: ${{ vars.ENABLE_AI_SUMMARY || '1' }}
           USE_GITHUB_MODELS: ${{ vars.USE_GITHUB_MODELS || '1' }}
           GITHUB_MODELS_MODEL: ${{ vars.GITHUB_MODELS_MODEL || 'openai/gpt-4o-mini' }}
