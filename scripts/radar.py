@@ -320,27 +320,42 @@ def _call_gemini_json(api_key: str, model: str, sys_prompt: str, user_payload: s
     if clean_model.startswith("models/"):
         clean_model = clean_model[len("models/") :]
     endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(clean_model)}:generateContent"
-    payload = {
-        "systemInstruction": {"parts": [{"text": sys_prompt}]},
-        "contents": [{"role": "user", "parts": [{"text": user_payload}]}],
-        "generationConfig": {
+
+    def _request(include_thinking_cfg: bool) -> tuple[int, Any]:
+        gen_cfg: dict[str, Any] = {
             "temperature": 0.2,
+            "maxOutputTokens": 4096,
             "responseMimeType": "application/json",
-        },
-    }
-    status, data = http_json(
-        endpoint,
-        method="POST",
-        headers={"x-goog-api-key": api_key},
-        payload=payload,
-        timeout=60,
-    )
+        }
+        if include_thinking_cfg and "2.5" in clean_model:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        payload = {
+            "systemInstruction": {"parts": [{"text": sys_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_payload}]}],
+            "generationConfig": gen_cfg,
+        }
+        return http_json(
+            endpoint,
+            method="POST",
+            headers={"x-goog-api-key": api_key},
+            payload=payload,
+            timeout=90,
+        )
+
+    status, data = _request(include_thinking_cfg=True)
+    if status == 400 and "2.5" in clean_model:
+        status, data = _request(include_thinking_cfg=False)
     if status != 200 or not isinstance(data, dict):
-        return False, {}, f"HTTP {status}: {str(data)[:220]}"
+        err_msg = ""
+        if isinstance(data, dict) and isinstance(data.get("error"), dict):
+            err_msg = str(data["error"].get("message") or "")[:180]
+        return False, {}, f"HTTP {status}: {err_msg or str(data)[:180]}"
     try:
         candidates = data.get("candidates") or []
         parts = candidates[0]["content"]["parts"]
-        text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+        text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought"))
+        if not text.strip():
+            text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
         return True, _parse_json_object(text), ""
     except Exception as exc:
         return False, {}, f"parse error: {exc}"
@@ -352,6 +367,7 @@ def _call_openai_compat_json(
     payload = {
         "model": model,
         "temperature": 0.2,
+        "max_tokens": 3000,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": sys_prompt},
@@ -363,10 +379,13 @@ def _call_openai_compat_json(
         method="POST",
         headers={"Authorization": f"Bearer {api_key}"},
         payload=payload,
-        timeout=60,
+        timeout=75,
     )
     if status != 200 or not isinstance(data, dict):
-        return False, {}, f"HTTP {status}: {str(data)[:220]}"
+        err_msg = ""
+        if isinstance(data, dict) and isinstance(data.get("error"), dict):
+            err_msg = str(data["error"].get("message") or "")[:180]
+        return False, {}, f"HTTP {status}: {err_msg or str(data)[:180]}"
     try:
         content = data["choices"][0]["message"]["content"]
         return True, _parse_json_object(str(content)), ""
@@ -383,36 +402,41 @@ def load_user_profile() -> str:
         return ""
 
 
-def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: str) -> tuple[str, str]:
+def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: str) -> tuple[str, str, str]:
     """
     Personalized usefulness evaluation against `config/profile.md` via:
-    1) Native Gemini API (`GEMINI_API_KEY`, default `gemini-2.5-flash`)
+    1) Native Gemini API (`GEMINI_API_KEY`, default `gemini-2.5-flash` -> fallback `gemini-2.5-flash-lite`)
     2) Custom OpenAI-compatible API (`LLM_API_KEY`)
     3) Built-in GitHub Models (`GITHUB_TOKEN` + `models: read`)
-    Returns `(backend_label, weekly_overview)`.
+    Returns `(backend_label, weekly_overview, diag_note)`.
     """
     if os.environ.get("ENABLE_AI_SUMMARY", "1").strip() == "0":
-        return "", ""
+        return "", "", "ENABLE_AI_SUMMARY=0"
 
     all_items = [item for tr in track_results for item in tr["items"]]
     if not all_items:
-        return "", ""
+        return "", "", ""
 
     profile_text = load_user_profile()
-    compact_input = [
-        {
-            "repo": it["full_name"],
-            "track": tr["name"],
-            "stars": it["stars"],
-            "lang": it["language"],
-            "topics": it["topics"],
-            "desc": it["description"],
-            "readme": it["readme_snippet"][:750],
-        }
-        for tr in track_results
-        for it in tr["items"]
-    ]
-    user_payload = json.dumps(compact_input, ensure_ascii=False)
+
+    def _build_payload(readme_cap: int) -> str:
+        compact_input = [
+            {
+                "repo": it["full_name"],
+                "track": tr["name"],
+                "stars": it["stars"],
+                "lang": it["language"],
+                "topics": it["topics"][:4],
+                "desc": it["description"][:260],
+                "readme": it["readme_snippet"][:readme_cap],
+            }
+            for tr in track_results
+            for it in tr["items"]
+        ]
+        return json.dumps(compact_input, ensure_ascii=False)
+
+    full_payload = _build_payload(650)
+    compact_payload = _build_payload(220)
 
     sys_prompt = (
         "你是用户的个人技术参谋与开源工具严选官。你的核心任务不是罗列项目，而是替用户**严格评估每个 GitHub 仓库对他到底有没有用**，"
@@ -439,10 +463,26 @@ def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: 
     )
 
     attempts: list[tuple[str, Any]] = []
+    diag_errors: list[str] = []
+
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if gemini_key:
-        g_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
-        attempts.append((f"Gemini API ({g_model})", lambda m=g_model, k=gemini_key: _call_gemini_json(k, m, sys_prompt, user_payload)))
+        print(f"[ai] GEMINI_API_KEY detected (len={len(gemini_key)})")
+        primary_g = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+        gemini_models = [primary_g]
+        for fb in ("gemini-2.5-flash-lite", "gemini-2.0-flash"):
+            if fb not in gemini_models:
+                gemini_models.append(fb)
+        for gm in gemini_models:
+            attempts.append(
+                (
+                    f"Gemini API ({gm})",
+                    lambda m=gm, k=gemini_key: _call_gemini_json(k, m, sys_prompt, full_payload),
+                )
+            )
+    else:
+        print("[ai] GEMINI_API_KEY not set")
+        diag_errors.append("未配置 GEMINI_API_KEY")
 
     llm_key = os.environ.get("LLM_API_KEY", "").strip()
     if llm_key:
@@ -450,7 +490,12 @@ def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: 
         if not endpoint.endswith("/chat/completions"):
             endpoint = endpoint.rstrip("/") + "/chat/completions"
         model = os.environ.get("LLM_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
-        attempts.append((f"Custom LLM ({model})", lambda e=endpoint, k=llm_key, m=model: _call_openai_compat_json(e, k, m, sys_prompt, user_payload)))
+        attempts.append(
+            (
+                f"Custom LLM ({model})",
+                lambda e=endpoint, k=llm_key, m=model: _call_openai_compat_json(e, k, m, sys_prompt, full_payload),
+            )
+        )
 
     if github_token and os.environ.get("USE_GITHUB_MODELS", "1").strip() != "0":
         gh_model = os.environ.get("GITHUB_MODELS_MODEL", "openai/gpt-4o-mini").strip() or "openai/gpt-4o-mini"
@@ -458,7 +503,7 @@ def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: 
             (
                 f"GitHub Models ({gh_model})",
                 lambda m=gh_model, k=github_token: _call_openai_compat_json(
-                    "https://models.github.ai/inference/chat/completions", k, m, sys_prompt, user_payload
+                    "https://models.github.ai/inference/chat/completions", k, m, sys_prompt, compact_payload
                 ),
             )
         )
@@ -467,6 +512,7 @@ def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: 
         ok, parsed, err = caller()
         if not ok:
             print(f"[warn] {backend_label} failed, trying fallback: {err}", file=sys.stderr)
+            diag_errors.append(f"{backend_label} 失败({err[:90]})")
             continue
         items_map = parsed.get("items") if isinstance(parsed.get("items"), dict) else parsed.get("summaries")
         overview = str(parsed.get("overview") or "").strip()
@@ -496,9 +542,10 @@ def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: 
                     matched += 1
             if matched > 0:
                 print(f"[ok] AI evaluation generated via {backend_label} ({matched}/{len(all_items)} repos)")
-                return backend_label, overview
+                return backend_label, overview, ""
+            diag_errors.append(f"{backend_label} 返回 JSON 未匹配到仓库名")
 
-    return "", ""
+    return "", "", "；".join(diag_errors[:3])
 
 
 def _split_evaluated_items(track_results: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -529,6 +576,7 @@ def render_markdown_digest(
     run_dt: datetime.datetime,
     ai_backend: str,
     ai_overview: str = "",
+    ai_diag: str = "",
 ) -> tuple[str, str, str]:
     """
     Returns `(title, archive_markdown, push_markdown)`.
@@ -622,10 +670,11 @@ def render_markdown_digest(
 
     # Fallback: pure-script grouped digest when AI is disabled or unavailable
     title = f"GitHub 实用 Skill 与工具周报（{week_id}｜共 {total_count} 项）"
+    diag_suffix = f" ｜ 原因：{ai_diag}" if ai_diag else ""
     lines = [
         f"# {title}",
         "",
-        f"> 巡检时间：{date_str} ｜ 评估模式：纯脚本结构化筛选（AI 未启用或临时降级）",
+        f"> 巡检时间：{date_str} ｜ 评估模式：纯脚本结构化筛选（AI 未启用或临时降级{diag_suffix}）",
         "",
     ]
     for tr in track_results:
@@ -828,12 +877,13 @@ def main() -> int:
     week_id = f"{iso_year}-W{iso_week:02d}"
 
     track_results = collect_tracks(cfg, seen, token=token, lookback_override=args.lookback_days)
-    ai_backend, ai_overview = enrich_with_ai_summaries(track_results, token)
+    ai_backend, ai_overview, ai_diag = enrich_with_ai_summaries(track_results, token)
     title, full_md, push_md = render_markdown_digest(
         track_results,
         run_dt=run_dt,
         ai_backend=ai_backend,
         ai_overview=ai_overview,
+        ai_diag=ai_diag,
     )
 
     DIGESTS_DIR.mkdir(parents=True, exist_ok=True)
