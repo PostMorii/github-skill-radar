@@ -1,1 +1,97 @@
-{}
+{
+  "JuneYaooo/rea-video": {
+    "stars": 23343,
+    "track": "agent-skills",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "erkamyaman/rust-anything": {
+    "stars": 19039,
+    "track": "agent-skills",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "DeadInternetStudios/wet-pixels": {
+    "stars": 4346,
+    "track": "agent-skills",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "PopostAI/popost": {
+    "stars": 14135,
+    "track": "agent-skills",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "doorlessai/explainer-video": {
+    "stars": 8365,
+    "track": "agent-skills",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "andrew-babo/gflow4ai": {
+    "stars": 2164,
+    "track": "mcp-and-agent-tools",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "rustyardorg/rustyard": {
+    "stars": 2190,
+    "track": "mcp-and-agent-tools",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "superdesk-one/superdesk": {
+    "stars": 2046,
+    "track": "mcp-and-agent-tools",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "Sudhendra/pretrain-index": {
+    "stars": 1844,
+    "track": "mcp-and-agent-tools",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "mirabase/mirabase": {
+    "stars": 2242,
+    "track": "mcp-and-agent-tools",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "mrnote-ai/MRNote": {
+    "stars": 5011,
+    "track": "office-and-analytics",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "XinaTian/MROffice": {
+    "stars": 4528,
+    "track": "office-and-analytics",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "brianlee0113/hire-your-mck": {
+    "stars": 2681,
+    "track": "office-and-analytics",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "forguse/ref-to-pptx-skill": {
+    "stars": 1145,
+    "track": "office-and-analytics",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "yetone/alma": {
+    "stars": 8519,
+    "track": "weekly-rising",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "Bndrwe/bob": {
+    "stars": 5463,
+    "track": "weekly-rising",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "PycKamil/skyfall": {
+    "stars": 3446,
+    "track": "weekly-rising",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "colombo-77/Trapman": {
+    "stars": 1570,
+    "track": "weekly-rising",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  },
+  "pingdotgg/t3os": {
+    "stars": 2218,
+    "track": "weekly-rising",
+    "last_seen": "2027-01-01T16:20:38+08:00"
+  }
+}
