@@ -4,9 +4,10 @@ GitHub Skill & Tool Radar (Pure Python 3 stdlib, zero pip dependencies).
 
 - Queries GitHub Search API across configurable tracks (`config/tracks.json`).
 - Deduplicates against `state/seen_repos.json` (only resurfaces a seen repo on major star surges).
-- Optionally generates concise, fact-grounded Chinese takeaways via:
-  1) Custom OpenAI-compatible API (`LLM_API_KEY` + optional `LLM_BASE_URL` / `LLM_MODEL`), OR
-  2) Built-in GitHub Models (`GITHUB_TOKEN` with `models: read`, zero external API key).
+- Optionally generates grounded Chinese interpretations via:
+  1) Native Google Gemini API (`GEMINI_API_KEY`, default `gemini-2.5-flash`), OR
+  2) Custom OpenAI-compatible API (`LLM_API_KEY` + optional `LLM_BASE_URL` / `LLM_MODEL`), OR
+  3) Built-in GitHub Models (`GITHUB_TOKEN` with `models: read`, zero external API key).
   Gracefully falls back to pure-script summaries if AI is disabled or unavailable.
 - Archives weekly Markdown digests to `digests/YYYY-Www.md`.
 - Pushes summaries to any configured notification channels:
@@ -117,7 +118,7 @@ def search_github_repos(
     return list(data.get("items") or [])
 
 
-def fetch_readme_snippet(full_name: str, token: str, max_chars: int = 550) -> str:
+def fetch_readme_snippet(full_name: str, token: str, max_chars: int = 1200) -> str:
     url = f"https://api.github.com/repos/{full_name}/readme"
     status, data = http_json(url, headers=github_headers(token), timeout=15)
     if status != 200 or not isinstance(data, dict):
@@ -134,8 +135,8 @@ def fetch_readme_snippet(full_name: str, token: str, max_chars: int = 550) -> st
     text = re.sub(r"!\[[^\]]*\]\([^\)]*\)", " ", text)
     text = re.sub(r"<[^>]+>", " ", text)
     lines = [re.sub(r"\s+", " ", ln).strip(" #>-*") for ln in text.splitlines()]
-    useful = [ln for ln in lines if len(ln) >= 18 and not ln.lower().startswith("http")]
-    snippet = " | ".join(useful[:5])
+    useful = [ln for ln in lines if len(ln) >= 16 and not ln.lower().startswith("http")]
+    snippet = " | ".join(useful[:10])
     if len(snippet) > max_chars:
         snippet = snippet[:max_chars].rstrip() + "..."
     return snippet
@@ -272,6 +273,7 @@ def collect_tracks(
                         "star_delta": star_delta,
                         "readme_snippet": "",
                         "ai_summary": "",
+                        "ai_usage": "",
                     }
 
         ranked = sorted(candidates.values(), key=lambda r: (r["score"], r["stars"]), reverse=True)[:max_items]
@@ -292,34 +294,88 @@ def collect_tracks(
     return track_results
 
 
-def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: str) -> str:
+def _parse_json_object(raw_text: str) -> dict[str, Any]:
+    s = raw_text.strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s)
+        s = re.sub(r"\s*```$", "", s).strip()
+    parsed = json.loads(s)
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _call_gemini_json(api_key: str, model: str, sys_prompt: str, user_payload: str) -> tuple[bool, dict[str, Any], str]:
+    clean_model = model.strip()
+    if clean_model.startswith("models/"):
+        clean_model = clean_model[len("models/") :]
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(clean_model)}:generateContent"
+    payload = {
+        "systemInstruction": {"parts": [{"text": sys_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": user_payload}]}],
+        "generationConfig": {
+            "temperature": 0.2,
+            "responseMimeType": "application/json",
+        },
+    }
+    status, data = http_json(
+        endpoint,
+        method="POST",
+        headers={"x-goog-api-key": api_key},
+        payload=payload,
+        timeout=60,
+    )
+    if status != 200 or not isinstance(data, dict):
+        return False, {}, f"HTTP {status}: {str(data)[:220]}"
+    try:
+        candidates = data.get("candidates") or []
+        parts = candidates[0]["content"]["parts"]
+        text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+        return True, _parse_json_object(text), ""
+    except Exception as exc:
+        return False, {}, f"parse error: {exc}"
+
+
+def _call_openai_compat_json(
+    endpoint: str, api_key: str, model: str, sys_prompt: str, user_payload: str
+) -> tuple[bool, dict[str, Any], str]:
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_payload},
+        ],
+    }
+    status, data = http_json(
+        endpoint,
+        method="POST",
+        headers={"Authorization": f"Bearer {api_key}"},
+        payload=payload,
+        timeout=60,
+    )
+    if status != 200 or not isinstance(data, dict):
+        return False, {}, f"HTTP {status}: {str(data)[:220]}"
+    try:
+        content = data["choices"][0]["message"]["content"]
+        return True, _parse_json_object(str(content)), ""
+    except Exception as exc:
+        return False, {}, f"parse error: {exc}"
+
+
+def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: str) -> tuple[str, str]:
     """
-    Optional concise Chinese summary generation.
-    Uses custom LLM_API_KEY first, else built-in GitHub Models (free with GITHUB_TOKEN + models:read).
-    Returns a label describing the AI backend used, or "" if skipped/failed.
+    Optional grounded Chinese interpretation via:
+    1) Native Gemini API (`GEMINI_API_KEY`, default `gemini-2.5-flash`)
+    2) Custom OpenAI-compatible API (`LLM_API_KEY`)
+    3) Built-in GitHub Models (`GITHUB_TOKEN` + `models: read`)
+    Returns `(backend_label, weekly_overview)`.
     """
     if os.environ.get("ENABLE_AI_SUMMARY", "1").strip() == "0":
-        return ""
+        return "", ""
 
     all_items = [item for tr in track_results for item in tr["items"]]
     if not all_items:
-        return ""
-
-    llm_key = os.environ.get("LLM_API_KEY", "").strip()
-    if llm_key:
-        endpoint = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1/chat/completions").strip()
-        if not endpoint.endswith("/chat/completions"):
-            endpoint = endpoint.rstrip("/") + "/chat/completions"
-        model = os.environ.get("LLM_MODEL", "gpt-4o-mini").strip()
-        api_key = llm_key
-        backend_label = f"Custom LLM ({model})"
-    elif github_token and os.environ.get("USE_GITHUB_MODELS", "1").strip() != "0":
-        endpoint = "https://models.github.ai/inference/chat/completions"
-        model = os.environ.get("GITHUB_MODELS_MODEL", "openai/gpt-4o-mini").strip()
-        api_key = github_token
-        backend_label = f"GitHub Models ({model})"
-    else:
-        return ""
+        return "", ""
 
     compact_input = [
         {
@@ -328,53 +384,79 @@ def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: 
             "lang": it["language"],
             "topics": it["topics"],
             "desc": it["description"],
-            "readme": it["readme_snippet"][:320],
+            "readme": it["readme_snippet"][:700],
         }
         for it in all_items
     ]
+    user_payload = json.dumps(compact_input, ensure_ascii=False)
 
     sys_prompt = (
-        "你是一名务实的开源工具筛选助手。请根据给定的 GitHub 仓库信息，为每个仓库写 1 句精炼中文点评（35~65 字）："
-        "说清它具体解决什么问题、怎么用或适合谁。保持平实克制、紧扣事实，严禁空泛口号与“赋能/抓手/破局/生态闭环”等套话。"
-        "仅返回严格 JSON 对象，格式为 {\"summaries\": {\"owner/repo\": \"一句话中文点评\"}}。"
+        "你是一名务实的开源工具与 Agent Skill 研判助手。请严格依据提供的仓库描述与 README 片段输出中文解读，"
+        "不得编造 README 中未提及的功能。风格保持平实、克制、紧扣事实，严禁使用“赋能/抓手/破局/生态闭环/护城河”等空泛套话。\n"
+        "仅返回严格 JSON 对象，结构如下：\n"
+        "{\n"
+        "  \"overview\": \"2~3 句话概括本周最值得优先尝试的 2~3 个项目及原因\",\n"
+        "  \"items\": {\n"
+        "    \"owner/repo\": {\n"
+        "      \"summary\": \"50~90字，说清它解决什么具体问题、核心机制或相比同类亮点\",\n"
+        "      \"usage\": \"25~50字，说明怎么上手（如装成 Skill/MCP/CLI）及适合哪类场景\"\n"
+        "    }\n"
+        "  }\n"
+        "}"
     )
-    payload = {
-        "model": model,
-        "temperature": 0.2,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": json.dumps(compact_input, ensure_ascii=False)},
-        ],
-    }
 
-    status, data = http_json(
-        endpoint,
-        method="POST",
-        headers={"Authorization": f"Bearer {api_key}"},
-        payload=payload,
-        timeout=45,
-    )
-    if status != 200 or not isinstance(data, dict):
-        print(f"[warn] AI summary skipped (HTTP {status}): {str(data)[:220]}", file=sys.stderr)
-        return ""
+    attempts: list[tuple[str, Any]] = []
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        g_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+        attempts.append((f"Gemini API ({g_model})", lambda m=g_model, k=gemini_key: _call_gemini_json(k, m, sys_prompt, user_payload)))
 
-    try:
-        content = data["choices"][0]["message"]["content"]
-        parsed = json.loads(content)
-        summaries = parsed.get("summaries") if isinstance(parsed, dict) else {}
-        if isinstance(summaries, dict):
+    llm_key = os.environ.get("LLM_API_KEY", "").strip()
+    if llm_key:
+        endpoint = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1/chat/completions").strip()
+        if not endpoint.endswith("/chat/completions"):
+            endpoint = endpoint.rstrip("/") + "/chat/completions"
+        model = os.environ.get("LLM_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
+        attempts.append((f"Custom LLM ({model})", lambda e=endpoint, k=llm_key, m=model: _call_openai_compat_json(e, k, m, sys_prompt, user_payload)))
+
+    if github_token and os.environ.get("USE_GITHUB_MODELS", "1").strip() != "0":
+        gh_model = os.environ.get("GITHUB_MODELS_MODEL", "openai/gpt-4o-mini").strip() or "openai/gpt-4o-mini"
+        attempts.append(
+            (
+                f"GitHub Models ({gh_model})",
+                lambda m=gh_model, k=github_token: _call_openai_compat_json(
+                    "https://models.github.ai/inference/chat/completions", k, m, sys_prompt, user_payload
+                ),
+            )
+        )
+
+    for backend_label, caller in attempts:
+        ok, parsed, err = caller()
+        if not ok:
+            print(f"[warn] {backend_label} failed, trying fallback: {err}", file=sys.stderr)
+            continue
+        items_map = parsed.get("items") if isinstance(parsed.get("items"), dict) else parsed.get("summaries")
+        overview = str(parsed.get("overview") or "").strip()
+        if isinstance(items_map, dict):
             matched = 0
             for it in all_items:
-                val = summaries.get(it["full_name"])
-                if isinstance(val, str) and val.strip():
+                val = items_map.get(it["full_name"])
+                if isinstance(val, dict):
+                    s = str(val.get("summary") or "").strip()
+                    u = str(val.get("usage") or "").strip()
+                    if s:
+                        it["ai_summary"] = s
+                        matched += 1
+                    if u:
+                        it["ai_usage"] = u
+                elif isinstance(val, str) and val.strip():
                     it["ai_summary"] = val.strip()
                     matched += 1
             if matched > 0:
-                return backend_label
-    except Exception as exc:
-        print(f"[warn] AI summary parse failed: {exc}", file=sys.stderr)
-    return ""
+                print(f"[ok] AI interpretation generated via {backend_label} ({matched}/{len(all_items)} repos)")
+                return backend_label, overview
+
+    return "", ""
 
 
 def render_markdown_digest(
@@ -382,6 +464,7 @@ def render_markdown_digest(
     *,
     run_dt: datetime.datetime,
     ai_backend: str,
+    ai_overview: str = "",
 ) -> tuple[str, str]:
     iso_year, iso_week, _ = run_dt.isocalendar()
     week_id = f"{iso_year}-W{iso_week:02d}"
@@ -392,9 +475,12 @@ def render_markdown_digest(
     lines = [
         f"# {title}",
         "",
-        f"> 巡检时间：{date_str} ｜ 摘要模式：{ai_backend or '纯脚本结构化筛选（零外部 Key）'}",
+        f"> 巡检时间：{date_str} ｜ 解读模式：{ai_backend or '纯脚本结构化筛选（零外部 Key）'}",
         "",
     ]
+
+    if ai_overview:
+        lines.extend(["## 本期重点速览", "", ai_overview, ""])
 
     if total_count == 0:
         lines.append("本周未发现符合门槛且尚未推送过的新增高信号仓库。")
@@ -416,9 +502,11 @@ def render_markdown_digest(
                 f"{idx}. **[{it['full_name']}]({it['html_url']})** — ⭐ **{it['stars']}**{badge} ｜ `{it['language']}` ｜ 创建 {it['created_at']} / 更新 {it['pushed_at']}{topics_str}"
             )
             if it["ai_summary"]:
-                lines.append(f"   - **点评**：{it['ai_summary']}")
+                lines.append(f"   - **解读**：{it['ai_summary']}")
+            if it.get("ai_usage"):
+                lines.append(f"   - **上手/适用**：{it['ai_usage']}")
             if it["description"]:
-                lines.append(f"   - **简介**：{it['description']}")
+                lines.append(f"   - **原简介**：{it['description']}")
         lines.append("")
 
     return title, "\n".join(lines)
@@ -590,8 +678,13 @@ def main() -> int:
     week_id = f"{iso_year}-W{iso_week:02d}"
 
     track_results = collect_tracks(cfg, seen, token=token, lookback_override=args.lookback_days)
-    ai_backend = enrich_with_ai_summaries(track_results, token)
-    title, full_md = render_markdown_digest(track_results, run_dt=run_dt, ai_backend=ai_backend)
+    ai_backend, ai_overview = enrich_with_ai_summaries(track_results, token)
+    title, full_md = render_markdown_digest(
+        track_results,
+        run_dt=run_dt,
+        ai_backend=ai_backend,
+        ai_overview=ai_overview,
+    )
 
     DIGESTS_DIR.mkdir(parents=True, exist_ok=True)
     out_path = pathlib.Path(args.output) if args.output else (DIGESTS_DIR / f"{week_id}.md")

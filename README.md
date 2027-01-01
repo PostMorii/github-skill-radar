@@ -34,10 +34,15 @@ git push -u origin main
 
 > 若暂不填外部 Webhook，周报仍会自动归档到 `digests/YYYY-Www.md` 与 Actions Job Summary；在 **Variables** 里新增 `CREATE_ISSUE=1` 还可同步建 GitHub Issue（手机 GitHub App / 邮箱直接收提醒）。
 
-### 3. AI 中文摘要（零外部 Key 开箱即用）
-- 工作流默认开启 **GitHub Models**（复用 Actions 内置 `GITHUB_TOKEN` 的 `models: read` 免费额度，无需任何外部 API Key），自动为每个入选仓库写一句精炼中文点评。
-- 若需换用自己的 OpenAI 兼容接口，在 Secrets 中填 `LLM_API_KEY`，并在 Variables 中按需填 `LLM_BASE_URL`、`LLM_MODEL`。
-- 若想关闭 AI 摘要、纯脚本运行，在 Variables 中设 `ENABLE_AI_SUMMARY=0` 即可；即使模型额度受限也会自动降级为纯脚本榜单，不会中断推送。
+### 3. AI 中文深度解读（原生支持 Gemini API + 自动兜底）
+优先级：**Gemini API（推荐） → 自定义 OpenAI 兼容 API → 免费 GitHub Models → 纯脚本兜底**。
+
+- **接入 Gemini API（推荐）**：
+  1. 在 [Google AI Studio](https://aistudio.google.com/apikey) 创建一个 API Key（`AIza...` 开头）。
+  2. 在仓库 **Settings → Secrets and variables → Actions → Secrets** 新增 `GEMINI_API_KEY`。
+  3. 默认调用 **`gemini-2.5-flash`**（性价比高、带免费额度），结合每个仓库的 README 自动生成「本期重点速览 + 逐项亮点解读 + 上手/适用场景」；如需换模型（如 `gemini-2.5-pro` 或 `gemini-2.5-flash-lite`），在 **Variables** 里新增 `GEMINI_MODEL` 即可。
+- **不填外部 Key**：自动尝试 GitHub Actions 内置免费的 **GitHub Models**；若额度受限则自动优雅降级为纯脚本榜单，不会中断推送。
+- **完全关闭 AI**：在 Variables 中设 `ENABLE_AI_SUMMARY=0` 即可。
 
 ### 4. 手动试跑一次
 进入仓库 **Actions → Weekly GitHub Skill & Tool Radar → Run workflow**：
