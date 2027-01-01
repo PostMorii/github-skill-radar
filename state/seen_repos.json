@@ -188,5 +188,75 @@
     "stars": 1308,
     "track": "weekly-rising",
     "last_seen": "2027-01-01T16:25:33+08:00"
+  },
+  "INK-Q/agy-fast": {
+    "stars": 6664,
+    "track": "agent-skills",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "Misakago/langcore-live2d-studio": {
+    "stars": 4325,
+    "track": "agent-skills",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "erkamyaman/unslop-anything": {
+    "stars": 5578,
+    "track": "agent-skills",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "nexu-io/opentv": {
+    "stars": 2992,
+    "track": "agent-skills",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "xikhar/pixelcore": {
+    "stars": 4069,
+    "track": "agent-skills",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "hridaya423/kelvin": {
+    "stars": 1749,
+    "track": "mcp-and-agent-tools",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "HyunSeob/droidpod": {
+    "stars": 1232,
+    "track": "mcp-and-agent-tools",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "maiyulao-collective/maiyulao-cad": {
+    "stars": 1238,
+    "track": "mcp-and-agent-tools",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "DeadInternetStudios/unslop-godot": {
+    "stars": 1359,
+    "track": "mcp-and-agent-tools",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "allenkhaled659/multi-on": {
+    "stars": 647,
+    "track": "mcp-and-agent-tools",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "Aixio-AI/aixio-layer-v2": {
+    "stars": 684,
+    "track": "office-and-analytics",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "zhouwei713/luobo-ppt": {
+    "stars": 572,
+    "track": "office-and-analytics",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "oil-oil/oil-slide": {
+    "stars": 362,
+    "track": "office-and-analytics",
+    "last_seen": "2027-01-01T16:31:49+08:00"
+  },
+  "p10node/office-engine": {
+    "stars": 338,
+    "track": "office-and-analytics",
+    "last_seen": "2027-01-01T16:31:49+08:00"
   }
 }
