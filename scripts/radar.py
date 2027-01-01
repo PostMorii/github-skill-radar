@@ -36,8 +36,16 @@ from typing import Any
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT_DIR / "config" / "tracks.json"
+PROFILE_PATH = ROOT_DIR / "config" / "profile.md"
 STATE_PATH = ROOT_DIR / "state" / "seen_repos.json"
 DIGESTS_DIR = ROOT_DIR / "digests"
+
+VERDICT_META: dict[str, tuple[int, str, str]] = {
+    "install": (3, "✅ 直接试用", "补齐缺口，Windows 可落地"),
+    "borrow": (2, "💡 借鉴升级", "不必替换现有体系，可吸收其设计"),
+    "watch": (1, "👀 持续观察", "方向契合，暂偏早期"),
+    "skip": (0, "❌ 已过滤", "与当前环境/需求无关或重复"),
+}
 
 USER_AGENT = "github-skill-radar/1.0"
 
@@ -272,8 +280,12 @@ def collect_tracks(
                         "resurfaced": resurfaced,
                         "star_delta": star_delta,
                         "readme_snippet": "",
+                        "ai_verdict": "",
+                        "ai_score": 0,
+                        "ai_compat": "",
                         "ai_summary": "",
-                        "ai_usage": "",
+                        "ai_delta": "",
+                        "ai_next_step": "",
                     }
 
         ranked = sorted(candidates.values(), key=lambda r: (r["score"], r["stars"]), reverse=True)[:max_items]
@@ -362,9 +374,18 @@ def _call_openai_compat_json(
         return False, {}, f"parse error: {exc}"
 
 
+def load_user_profile() -> str:
+    if not PROFILE_PATH.exists():
+        return ""
+    try:
+        return PROFILE_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: str) -> tuple[str, str]:
     """
-    Optional grounded Chinese interpretation via:
+    Personalized usefulness evaluation against `config/profile.md` via:
     1) Native Gemini API (`GEMINI_API_KEY`, default `gemini-2.5-flash`)
     2) Custom OpenAI-compatible API (`LLM_API_KEY`)
     3) Built-in GitHub Models (`GITHUB_TOKEN` + `models: read`)
@@ -377,29 +398,41 @@ def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: 
     if not all_items:
         return "", ""
 
+    profile_text = load_user_profile()
     compact_input = [
         {
             "repo": it["full_name"],
+            "track": tr["name"],
             "stars": it["stars"],
             "lang": it["language"],
             "topics": it["topics"],
             "desc": it["description"],
-            "readme": it["readme_snippet"][:700],
+            "readme": it["readme_snippet"][:750],
         }
-        for it in all_items
+        for tr in track_results
+        for it in tr["items"]
     ]
     user_payload = json.dumps(compact_input, ensure_ascii=False)
 
     sys_prompt = (
-        "你是一名务实的开源工具与 Agent Skill 研判助手。请严格依据提供的仓库描述与 README 片段输出中文解读，"
-        "不得编造 README 中未提及的功能。风格保持平实、克制、紧扣事实，严禁使用“赋能/抓手/破局/生态闭环/护城河”等空泛套话。\n"
-        "仅返回严格 JSON 对象，结构如下：\n"
+        "你是用户的个人技术参谋与开源工具严选官。你的核心任务不是罗列项目，而是替用户**严格评估每个 GitHub 仓库对他到底有没有用**，"
+        "果断淘汰无关/重复/不兼容的噪音，只把真正值得试用或借鉴的少数项目推到前面。\n\n"
+        f"### 用户画像与已有工具链\n{profile_text}\n\n"
+        "### 评估硬约束\n"
+        "1. 严格依据给定的描述、语言、标签和 README 片段判断，不得臆造未提及的功能。\n"
+        "2. 宁缺毋滥：游戏/3D/币圈/渗透测试/仅限 macOS 的本地工具、或与用户现有 `self-memory` 等工具重复且无明显优势的项目，一律判 `skip`（1~5分）。\n"
+        "3. 表达平实、克制、直给结论，禁用“赋能/抓手/破局/生态闭环/护城河”等套话。\n"
+        "4. 仅返回严格 JSON 对象，结构如下：\n"
         "{\n"
-        "  \"overview\": \"2~3 句话概括本周最值得优先尝试的 2~3 个项目及原因\",\n"
+        "  \"overview\": \"2~3 句话给本周总判断：值不值得花时间？最该先看哪 1~2 个？如果没有必装项就直说本周可跳过\",\n"
         "  \"items\": {\n"
         "    \"owner/repo\": {\n"
-        "      \"summary\": \"50~90字，说清它解决什么具体问题、核心机制或相比同类亮点\",\n"
-        "      \"usage\": \"25~50字，说明怎么上手（如装成 Skill/MCP/CLI）及适合哪类场景\"\n"
+        "      \"verdict\": \"install | borrow | watch | skip\",\n"
+        "      \"score\": 1到10的整数,\n"
+        "      \"compat\": \"简短说明平台兼容性，如 Windows可用 / 跨平台CLI / 仅macOS / 纯文档Skill\",\n"
+        "      \"summary\": \"35~70字，一句话说清它干什么；若 verdict=skip，只需 15~30字写明淘汰原因\",\n"
+        "      \"delta\": \"40~80字，对比用户现有工具链，说清真正的增量价值或具体可借鉴的1~2个设计点（skip可留空）\",\n"
+        "      \"next_step\": \"15~35字，明确建议怎么处理（如：直接发给Antigravity安装试用 / 只借鉴XX机制 / 跳过）\"\n"
         "    }\n"
         "  }\n"
         "}"
@@ -442,21 +475,52 @@ def enrich_with_ai_summaries(track_results: list[dict[str, Any]], github_token: 
             for it in all_items:
                 val = items_map.get(it["full_name"])
                 if isinstance(val, dict):
-                    s = str(val.get("summary") or "").strip()
-                    u = str(val.get("usage") or "").strip()
-                    if s:
-                        it["ai_summary"] = s
-                        matched += 1
-                    if u:
-                        it["ai_usage"] = u
+                    v = str(val.get("verdict") or "").strip().lower()
+                    if v not in VERDICT_META:
+                        v = "watch"
+                    try:
+                        sc = max(1, min(10, int(val.get("score") or 5)))
+                    except (TypeError, ValueError):
+                        sc = 5
+                    it["ai_verdict"] = v
+                    it["ai_score"] = sc
+                    it["ai_compat"] = str(val.get("compat") or "").strip()
+                    it["ai_summary"] = str(val.get("summary") or "").strip()
+                    it["ai_delta"] = str(val.get("delta") or "").strip()
+                    it["ai_next_step"] = str(val.get("next_step") or "").strip()
+                    matched += 1
                 elif isinstance(val, str) and val.strip():
+                    it["ai_verdict"] = "watch"
+                    it["ai_score"] = 6
                     it["ai_summary"] = val.strip()
                     matched += 1
             if matched > 0:
-                print(f"[ok] AI interpretation generated via {backend_label} ({matched}/{len(all_items)} repos)")
+                print(f"[ok] AI evaluation generated via {backend_label} ({matched}/{len(all_items)} repos)")
                 return backend_label, overview
 
     return "", ""
+
+
+def _split_evaluated_items(track_results: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    kept: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for tr in track_results:
+        for it in tr["items"]:
+            row = dict(it)
+            row["track_name"] = tr["name"]
+            if row.get("ai_verdict") == "skip":
+                skipped.append(row)
+            else:
+                kept.append(row)
+    kept.sort(
+        key=lambda r: (
+            VERDICT_META.get(r.get("ai_verdict") or "watch", (1, "", ""))[0],
+            int(r.get("ai_score") or 0),
+            int(r.get("stars") or 0),
+        ),
+        reverse=True,
+    )
+    return kept, skipped
 
 
 def render_markdown_digest(
@@ -465,27 +529,105 @@ def render_markdown_digest(
     run_dt: datetime.datetime,
     ai_backend: str,
     ai_overview: str = "",
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
+    """
+    Returns `(title, archive_markdown, push_markdown)`.
+    - When AI evaluation succeeded: leads with actionable verdicts (install / borrow / watch) and
+      collapses skipped noise so WeChat pushes stay crisp and decision-first.
+    - When AI is off/unavailable: falls back cleanly to grouped raw track digest.
+    """
     iso_year, iso_week, _ = run_dt.isocalendar()
     week_id = f"{iso_year}-W{iso_week:02d}"
     date_str = run_dt.strftime("%Y-%m-%d %H:%M CST")
     total_count = sum(len(tr["items"]) for tr in track_results)
 
+    if total_count == 0:
+        title = f"GitHub 研判周报（{week_id}｜本周无新增）"
+        body = f"# {title}\n\n> 巡检时间：{date_str}\n\n本周未发现符合门槛且尚未看过的新增仓库，省心跳过。\n"
+        return title, body, body
+
+    has_eval = bool(ai_backend) and any(it.get("ai_verdict") for tr in track_results for it in tr["items"])
+
+    if has_eval:
+        kept, skipped = _split_evaluated_items(track_results)
+        install_cnt = sum(1 for r in kept if r.get("ai_verdict") == "install")
+        borrow_cnt = sum(1 for r in kept if r.get("ai_verdict") == "borrow")
+        title = f"GitHub 实用研判（{week_id}｜精选 {len(kept)}/{total_count}：试用{install_cnt}·借鉴{borrow_cnt}）"
+
+        push_lines = [
+            f"# {title}",
+            "",
+            f"> 巡检时间：{date_str} ｜ 评估引擎：{ai_backend} ｜ 自动过滤噪音 {len(skipped)} 项",
+            "",
+        ]
+        if ai_overview:
+            push_lines.extend(["## 🎯 本周总判断", "", ai_overview, ""])
+
+        if not kept:
+            push_lines.extend(
+                [
+                    "## 本周无必装或强推荐项目",
+                    "",
+                    f"共扫描 {total_count} 个热门候选仓库，均因平台不兼容、领域无关或与现有工具重复被自动过滤，本周可以直接跳过。",
+                    "",
+                ]
+            )
+        else:
+            push_lines.append(f"## 精选建议（共 {len(kept)} 项，按实用度排序）")
+            push_lines.append("")
+            for idx, it in enumerate(kept, 1):
+                v_label = VERDICT_META.get(it.get("ai_verdict") or "watch", (1, "👀 持续观察", ""))[1]
+                score_str = f"{it['ai_score']}/10" if it.get("ai_score") else "-"
+                compat_str = f" ｜ {it['ai_compat']}" if it.get("ai_compat") else ""
+                badge = f" 🔥+{it['star_delta']}★" if it["resurfaced"] else ""
+                push_lines.append(
+                    f"### {idx}. {v_label}（{score_str}）— [{it['full_name']}]({it['html_url']})"
+                )
+                push_lines.append(
+                    f"- **基本信息**：⭐ {it['stars']}{badge} ｜ `{it['language']}`{compat_str} ｜ 分类：{it['track_name']}"
+                )
+                if it.get("ai_summary"):
+                    push_lines.append(f"- **核心功能**：{it['ai_summary']}")
+                if it.get("ai_delta"):
+                    push_lines.append(f"- **相对你现有体系的价值**：{it['ai_delta']}")
+                if it.get("ai_next_step"):
+                    push_lines.append(f"- **建议行动**：{it['ai_next_step']}")
+                push_lines.append("")
+
+        if skipped:
+            push_lines.append(f"## 🗑️ 已自动过滤（{len(skipped)} 项）")
+            push_lines.append("")
+            for it in skipped:
+                reason = it.get("ai_summary") or it.get("description") or "与当前场景关联度低"
+                if len(reason) > 55:
+                    reason = reason[:53].rstrip() + "…"
+                push_lines.append(f"- `{it['full_name']}`（⭐{it['stars']}）：{reason}")
+            push_lines.append("")
+
+        push_md = "\n".join(push_lines)
+
+        # Archive markdown adds full raw candidate list inside <details> for complete provenance
+        archive_lines = list(push_lines)
+        archive_lines.append("<details>")
+        archive_lines.append(f"<summary>展开查看原始抓取候选明细（共 {total_count} 项）</summary>\n")
+        for tr in track_results:
+            archive_lines.append(f"### {tr['name']}（{len(tr['items'])}）")
+            for it in tr["items"]:
+                archive_lines.append(
+                    f"- [{it['full_name']}]({it['html_url']}) ⭐{it['stars']} (`{it['language']}`) — {it['description']}"
+                )
+            archive_lines.append("")
+        archive_lines.append("</details>\n")
+        return title, "\n".join(archive_lines), push_md
+
+    # Fallback: pure-script grouped digest when AI is disabled or unavailable
     title = f"GitHub 实用 Skill 与工具周报（{week_id}｜共 {total_count} 项）"
     lines = [
         f"# {title}",
         "",
-        f"> 巡检时间：{date_str} ｜ 解读模式：{ai_backend or '纯脚本结构化筛选（零外部 Key）'}",
+        f"> 巡检时间：{date_str} ｜ 评估模式：纯脚本结构化筛选（AI 未启用或临时降级）",
         "",
     ]
-
-    if ai_overview:
-        lines.extend(["## 本期重点速览", "", ai_overview, ""])
-
-    if total_count == 0:
-        lines.append("本周未发现符合门槛且尚未推送过的新增高信号仓库。")
-        return title, "\n".join(lines) + "\n"
-
     for tr in track_results:
         lines.append(f"## {tr['name']}（{len(tr['items'])}）")
         if tr["description"]:
@@ -501,32 +643,40 @@ def render_markdown_digest(
             lines.append(
                 f"{idx}. **[{it['full_name']}]({it['html_url']})** — ⭐ **{it['stars']}**{badge} ｜ `{it['language']}` ｜ 创建 {it['created_at']} / 更新 {it['pushed_at']}{topics_str}"
             )
-            if it["ai_summary"]:
-                lines.append(f"   - **解读**：{it['ai_summary']}")
-            if it.get("ai_usage"):
-                lines.append(f"   - **上手/适用**：{it['ai_usage']}")
             if it["description"]:
                 lines.append(f"   - **原简介**：{it['description']}")
         lines.append("")
 
-    return title, "\n".join(lines)
+    raw_md = "\n".join(lines)
+    return title, raw_md, raw_md
 
 
 def render_compact_push_body(track_results: list[dict[str, Any]], report_url: str, max_chars: int = 3400) -> str:
+    kept, skipped = _split_evaluated_items(track_results)
     lines: list[str] = []
-    for tr in track_results:
-        if not tr["items"]:
-            continue
-        lines.append(f"**{tr['name']}**")
-        for it in tr["items"]:
-            note = it["ai_summary"] or it["description"] or "（无简介）"
-            if len(note) > 90:
-                note = note[:88].rstrip() + "…"
-            surge = f" (+{it['star_delta']})" if it["resurfaced"] else ""
-            lines.append(f"- [{it['full_name']}]({it['html_url']}) ⭐{it['stars']}{surge}：{note}")
-        lines.append("")
+    if any(it.get("ai_verdict") for it in kept) or skipped:
+        for it in kept[:8]:
+            v_label = VERDICT_META.get(it.get("ai_verdict") or "watch", (1, "👀", ""))[1]
+            note = it.get("ai_delta") or it.get("ai_summary") or it["description"] or ""
+            if len(note) > 85:
+                note = note[:83].rstrip() + "…"
+            lines.append(f"- {v_label} [{it['full_name']}]({it['html_url']}) ({it.get('ai_score', '-')}/10, ⭐{it['stars']})：{note}")
+        if skipped:
+            lines.append(f"\n（已自动过滤 {len(skipped)} 个无关/重复/非 Windows 项目）")
+    else:
+        for tr in track_results:
+            if not tr["items"]:
+                continue
+            lines.append(f"**{tr['name']}**")
+            for it in tr["items"]:
+                note = it["description"] or "（无简介）"
+                if len(note) > 90:
+                    note = note[:88].rstrip() + "…"
+                surge = f" (+{it['star_delta']})" if it["resurfaced"] else ""
+                lines.append(f"- [{it['full_name']}]({it['html_url']}) ⭐{it['stars']}{surge}：{note}")
+            lines.append("")
     if report_url:
-        lines.append(f"完整周报：{report_url}")
+        lines.append(f"\n完整周报：{report_url}")
     body = "\n".join(lines).strip()
     if len(body) > max_chars:
         body = body[: max_chars - 60].rstrip() + f"\n…\n完整周报：{report_url or '请查看仓库 digests/'}"
@@ -679,7 +829,7 @@ def main() -> int:
 
     track_results = collect_tracks(cfg, seen, token=token, lookback_override=args.lookback_days)
     ai_backend, ai_overview = enrich_with_ai_summaries(track_results, token)
-    title, full_md = render_markdown_digest(
+    title, full_md, push_md = render_markdown_digest(
         track_results,
         run_dt=run_dt,
         ai_backend=ai_backend,
@@ -727,7 +877,7 @@ def main() -> int:
     for fn in (
         lambda: push_feishu(title, compact_md, link_url),
         lambda: push_bark(title, track_results, link_url),
-        lambda: push_serverchan(title, full_md),
+        lambda: push_serverchan(title, push_md),
         lambda: push_wecom(title, compact_md),
     ):
         try:
